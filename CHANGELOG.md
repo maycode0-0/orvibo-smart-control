@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+## [2.0.0b13] - 2026-12-03
+
+### Fixed
+
+- 修复较早的门锁开锁事件晚于新事件到达时漏写历史的问题。迟到的内开按事件时间归档，门锁卡片随历史更新刷新，最近开门仍显示较新的事件。
+
+### Validation
+
+- 发版前 Python 3.12 全量 970 项测试通过，无跳过（34.955 秒），包含真实 FFmpeg 转码和 PyAV 解码。回归覆盖较新外开后收到较早内开、重复推送去重、最近事件及人员不回退，以及历史标识变化后卡片自动刷新。
+- 本轮未执行真机验证；迟到事件归档和实际卡片刷新仍需升级后确认，既有 `hardware_verified` 标记不变。
+
 ## [2.0.0b12] - 2026-11-17
 
 ### MixPad 场景播报确认
@@ -8,8 +21,6 @@
 - 更新后立即回读云端场景，要求实际文字、目标和动作字段一致，再使用读回的 sceneId 执行一次 cmd197。回读失败、旧文字或目标变化时停止执行，不增加固定等待、写入重试或执行重试。
 - 服务返回请求编号、脱敏 ACK 摘要及分阶段耗时；`cloud_text_verified` 仅表示云端配置一致，`panel_sound_verified=false` 不代表实际听音验证。此前用户反馈两条连续的独立播报内容正确，旧音频问题的根因和长期稳定性仍不能据此确定。
 - Validation: 75 speech/SSL regression tests pass on Python 3.12. The full 970-test run had five video failures: two require a newer FFmpeg (also fail on unchanged upstream), and three process-timing cases pass on both the upstream baseline and a targeted rerun of this checkout. No hardware test was performed during synchronization.
-
-## [Unreleased]
 
 ## [2.0.0b11] - 2026-11-17
 

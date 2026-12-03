@@ -314,17 +314,18 @@ class OrviboSmartControlCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         data = self.lock_events.build_event(device_id, raw_status)
         if data is None:
             return
-        if not data.get("historical") and (data.get("kind") == "unlock" or data.get("door_opened")):
+        if data.get("kind") == "unlock" or data.get("door_opened"):
             self.lock_media.record_opening(device_id, data)
-            state = self.device_states.get(device_id)
-            if state is not None:
-                values = {
-                    "open_direction": data.get("open_direction", "inside"),
-                    "unlock_method": data.get("unlock_method"),
-                    "unlock_type": data.get("unlock_type"),
-                    "unlock_user_id": data.get("unlock_user_id"),
-                    "unlock_time": data.get("time"),
-                }
+            if device_id in self.device_states:
+                values = {"opening_history_id": data["opening_id"]}
+                if not data.get("historical"):
+                    values.update({
+                        "open_direction": data.get("open_direction", "inside"),
+                        "unlock_method": data.get("unlock_method"),
+                        "unlock_type": data.get("unlock_type"),
+                        "unlock_user_id": data.get("unlock_user_id"),
+                        "unlock_time": data.get("time"),
+                    })
                 self.state_store.merge(device_id, values, StateSource.SSL)
         data["source"] = raw_status.get("source", "ssl")
         if data.get("kind"):
