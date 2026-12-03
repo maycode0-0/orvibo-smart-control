@@ -231,14 +231,29 @@ class CoordinatorOpeningTests(unittest.TestCase):
         self.assertEqual(state['open_direction'], 'inside')
         self.assertIsNone(state['unlock_user_id'])
 
-    def test_only_current_opening_events_are_sent_to_history(self):
-        self.coordinator._publish_lock_event('a', {'properties': {'doorLock': {'doorState': 'off'}}})
-        self.coordinator.lock_media.record_opening.assert_not_called()
-        for timestamp in (20, 10):
-            self.coordinator._publish_lock_event('a', {'cmd': 352, 'time': timestamp, 'event': {
-                'server': 'doorLock', 'name': 'unlockEvent', 'value': {'type': 'fingerprint', 'userId': 7}}})
-        self.assertEqual(self.coordinator.lock_media.record_opening.call_count, 1)
-        self.assertFalse(self.coordinator.lock_media.record_opening.call_args.args[1].get('historical', False))
+    def test_late_inside_unlock_is_archived_without_replacing_latest_opening(self):
+        record = self.coordinator.lock_media.record_opening
+        self.dispatcher.dispatch('a', {'properties': {'doorLock': {'doorState': 'off'}}})
+        record.assert_not_called()
+        self.dispatcher.dispatch('a', {
+            'cmd': 352, 'time': 20,
+            'event': {'server': 'doorLock', 'name': 'unlockEvent',
+                      'value': {'type': 'fingerprint', 'userId': 7}},
+        })
+        inside = {'cmd': 42, 'time': 10, 'value2': 65535, 'value4': 20}
+        self.dispatcher.dispatch('a', dict(inside))
+        self.dispatcher.dispatch('a', dict(inside))
+
+        events = [call.args[1] for call in record.call_args_list]
+        self.assertEqual([(event['time'], event['open_direction']) for event in events],
+                         [(20, 'outside'), (10, 'inside')])
+        self.assertTrue(events[1]['historical'])
+        self.assertIsNone(events[1]['unlock_user_id'])
+        state = self.coordinator.device_states['a']
+        self.assertEqual(state['unlock_time'], 20)
+        self.assertEqual(state['open_direction'], 'outside')
+        self.assertEqual(state['unlock_user_id'], 7)
+        self.assertEqual(state['opening_history_id'], events[1]['opening_id'])
 
     def test_number_name_mapping_resolves_each_outside_opening(self):
         status = __import__(self.coordinator.lock_events.__module__.rsplit('.', 1)[0] + '.lock_status', fromlist=['lock_status'])

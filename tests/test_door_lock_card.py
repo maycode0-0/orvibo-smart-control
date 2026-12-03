@@ -118,6 +118,8 @@ assert.equal(calls,1);
 card._render();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
 card.hass={states:{'sensor.unlock':{state:'内开',attributes:{unlock_time:200}}},callWS};
 await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);
+card.hass={states:{'sensor.unlock':{state:'内开',attributes:{unlock_time:200,opening_history_id:'late'}}},callWS};
+await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,3);
 ''')
 
     def test_switching_lock_discards_pending_opening_response(self):

@@ -541,4 +541,6 @@ class OrviboDoorLockUnlockSensor(OrviboDoorLockSensorBase):
             attributes["unlock_user_name"] = user_name
         if state.get("unlock_time") is not None:
             attributes["unlock_time"] = state.get("unlock_time")
+        if state.get("opening_history_id") is not None:
+            attributes["opening_history_id"] = state["opening_history_id"]
         return attributes

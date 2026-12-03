@@ -139,8 +139,8 @@ class LockEventManager:
                 data["unlock_user_name"] = name
             if event_time is not None and math.isfinite(event_time):
                 if event_time < self._latest_unlock_times.get(device_id, event_time):
-                    # Still archive the picture, but do not change the latest
-                    # opening/person or create a new correlation opportunity.
+                    # Archive the event without changing the latest opening
+                    # or letting it match a later door opening.
                     data["historical"] = True
                     return data
                 self._latest_unlock_times[device_id] = event_time
