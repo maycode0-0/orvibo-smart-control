@@ -1,7 +1,7 @@
 # ORVIBO Smart Control
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![Version](https://img.shields.io/badge/version-2.0.0b12-2f6f4e.svg)](custom_components/orvibo_smart_control/manifest.json)
+[![Version](https://img.shields.io/badge/version-2.0.0b13-2f6f4e.svg)](custom_components/orvibo_smart_control/manifest.json)
 
 ORVIBO Smart Control 是一个面向 Home Assistant 的独立自定义集成。它把 MixPad
 网关局域网直连与 ORVIBO 云端协议放在同一条设备、状态和控制链路中：能在 LAN
@@ -10,10 +10,11 @@ ORVIBO Smart Control 是一个面向 Home Assistant 的独立自定义集成。�
 ## 2.0 版本
 
 `2.0.0b0` 基于 `0.2.6b17`，开启 `2.0` 版本线，包含基于 HomeMate 5.2.6.307
-逆向证据的协议重构。当前 `2.0.0b12` 增强 MixPad 场景播报确认：
-本版继承 b11 的灯光状态修复，以及 b10 的 MixPad 动态文字播报、音乐、视频和门锁功能。
+逆向证据的协议重构。当前 `2.0.0b13` 修复迟到的门锁开锁事件漏写历史：按事件时间
+补入记录并刷新卡片，最近开门仍显示较新的事件。本版继承 b12 的 MixPad 场景播报确认、
+b11 的灯光状态修复及此前的音乐、视频和门锁功能。
 开发分支仍为 `2.0`，具体变更见
-[发布说明](docs/releases/2.0.0b12.md) 与 [CHANGELOG](CHANGELOG.md)。
+[发布说明](docs/releases/2.0.0b13.md) 与 [CHANGELOG](CHANGELOG.md)。
 
 本次统一类型 `0`、`116` 和其中虚拟 MixPad 调光器的亮度编码、回读及状态单位；
 为明确标记为 RF 的 `34/35` 窗帘提供开、关、停，不提供位置滑块或猜测的关闭状态。
@@ -71,7 +72,7 @@ LAN > 云端实时推送（SSL）> 云端快照（REST）> 乐观状态 > 初始
 ### 摄像机与录像机实时画面
 
 从 `0.2.6b4` 起，为匹配成功的 Meari XTS/p2p=2 摄像机及录像机在线通道创建 `camera` 实体。
-在市场/HACS 更新到 `v2.0.0b11` 并重启 Home Assistant，进入录像机设备页面，打开“通道 1”或
+在市场/HACS 更新到 `v2.0.0b13` 并重启 Home Assistant，进入录像机设备页面，打开“通道 1”或
 “通道 3”等摄像头实体；也可把实体加入图片概览卡片并设置 `camera_view: live`。
 HAOS 使用自带 FFmpeg，无需单独安装视频服务。首次连接需要获取授权和建立设备连接，
 可能需要数十秒；首次缩略图超时后再次打开即可复用正在建立的连接。
@@ -232,6 +233,8 @@ data:
 `2.0.0b2` 增加“开门记录”列表，可折叠和手动刷新，收到新开门状态时自动更新；
 内开直接显示“内开”，不再显示“人员未知”。记录保存在本地，重载后保留，每把锁最多
 500 条，按 7 天策略定期清理。只记录升级后收到的开门事件，不从历史抓拍推断或回填。
+`2.0.0b13` 补上较早发生、较晚收到的开锁记录，按事件时间排序并触发列表刷新；
+迟到的内开不会覆盖最近外开的时间、方向和人员。该修复已通过离线回归，仍待真机验证。
 `0.2.6b17` 为猫眼抓拍增加下载超时与自动重试，避免图片请求一直 Pending 时永久空白：
 最多同时下载 2 张，每次请求最多等待 12 秒，失败后重新解析地址并重试一次；
 最新预览、缩略图和大图复用已下载图片，仍失败时显示提示，可点击刷新重试。
@@ -267,7 +270,7 @@ Home Assistant 启动完成后再次核对并原地更新资源，保留资源�
 
 从 `0.2.6b10` 起，开门方向按四类凭据规则判断：密码（含临时密码）、指纹、钥匙和卡片判为外开；
 其余开锁方式及没有匹配到四类凭据的门磁开门统一判为内开，内开不沿用上次外开人员。
-这是集成的判定规则；内开没有可确认的身份时显示“人员未知”。
+这是集成的判定规则；内开只显示“内开”和时间。
 在集成选项“锁用户映射”中可使用 `设备ID/指纹方式/用户编号=姓名`，例如
 `deviceID/fingerprint/7=张三`，也兼容 `deviceID/7=张三` 和 `7=张三`。
 
@@ -344,8 +347,8 @@ custom_components/orvibo_smart_control/
 项目使用标准库 `unittest` 运行不依赖完整 Home Assistant 的测试，并由 CI 执行语法、
 身份、HACS 和 hassfest 校验。参与开发前请阅读 [贡献指南](CONTRIBUTING.md)。
 
-`2.0.0b11` 的 Python 3.12 全量离线测试 951 项通过、无跳过，包含真实 FFmpeg 转码与
-PyAV 连续解码；灯光数量和开关状态仍需升级后核对。详细结果见发布说明。
+`2.0.0b13` 的 Python 3.12 全量离线测试 970 项通过、无跳过，包含真实 FFmpeg 转码与
+PyAV 连续解码；迟到开锁归档和卡片刷新仍需升级后验证。详细结果见发布说明。
 
 ## 文档索引
 
