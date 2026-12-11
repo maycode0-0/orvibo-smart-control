@@ -1,10 +1,10 @@
 # 服务与事件参考
 
-所有服务均位于 `orvibo_smart_control` 域。存在多个配置项时应显式传入 `entry_id`，避免
+所有服务均位于 `orvibo_smart_control` 域。支持 `entry_id` 的服务在存在多个配置项时应显式传入，避免
 把请求发送给错误的家庭。可以在“设置 -> 设备与服务 -> ORVIBO Smart Control”中找到
 配置项 ID。
 
-本文覆盖 `2.0.0b2`（含 `list_openings`）。新增的原生调光和 RF 窗帘使用 HA
+本文覆盖至 `2.0.0b14`（含摄像头实时分辨率选择）。新增的原生调光和 RF 窗帘使用 HA
 标准实体动作，没有新增集成专用服务；完整支持条件见 [设备支持矩阵](DEVICE_SUPPORT.md)。
 
 ## 灯光与窗帘标准动作
@@ -43,12 +43,31 @@
 | `inspect_video_devices` | 查询厂商设备列表            | 数量、分类和有限能力码                |
 | `inspect_video_channels` | 查询 NVR 通道云端快照      | 容量、实际通道和有限状态码            |
 | `probe_video_stream`  | 限时连接指定通道并检查编码首帧 | 阶段、帧/字节计数；不执行解码         |
+| `set_camera_stream_resolution` | 按目标实时摄像头选择分辨率档位 | 无；通过实体属性查看选择和可用档位 |
 | `search_hdd_recordings` | 查询硬盘/存储卡日期或片段   | `stage`、`recording_days` 或 `fragments` |
 | `start_hdd_playback` | 选择回放起始时间               | `playback_selected`，不表示已收到录像 |
 | `stop_hdd_playback` | 关闭对应回放连接                | `playback_stopped` 或失败阶段         |
 
 带响应的服务使用 Home Assistant 的可选响应机制。自动化需要读取结果时，设置
 `response_variable`。
+
+## 摄像头实时分辨率
+
+`2.0.0b14` 新增 `set_camera_stream_resolution`，通过 `target.entity_id` 指定本集成的
+实时摄像头实体，不使用 `entry_id`。`resolution` 填实体 `stream_resolution_options`
+中的字符串键；未知档位和录像回放实体会被拒绝。
+
+```yaml
+action: orvibo_smart_control.set_camera_stream_resolution
+target:
+  entity_id: camera.example_live
+data:
+  resolution: "101"
+```
+
+切换会重连目标通道，保留预加载设置；`integration` 恢复集成的默认或流畅配置，
+重载集成也会恢复。开流按最新通道能力复核，档位消失时回退集成设置。选择与实际
+输出的分辨率分别记录，操作和验证边界见 [实时视频](meari-live-video.md)。
 
 ## MixPad 文字播报
 

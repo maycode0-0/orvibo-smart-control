@@ -50,7 +50,9 @@ def load_camera_module():
         ("homeassistant.helpers.aiohttp_client", {"async_get_clientsession": lambda hass: object()}),
         ("homeassistant.config_entries", {"ConfigEntry": object}),
         ("homeassistant.core", {"HomeAssistant": object}),
-        ("homeassistant.helpers.entity_platform", {"AddEntitiesCallback": object}),
+        ("homeassistant.helpers.entity_platform", {
+            "AddEntitiesCallback": object, "async_get_current_platform": MagicMock(),
+        }),
         ("homeassistant.helpers.event", {"async_track_time_interval": MagicMock(return_value=MagicMock())}),
         ("homeassistant.helpers.update_coordinator", {"CoordinatorEntity": CoordinatorEntity}),
         (f"{package_name}.coordinator", {"OrviboSmartControlCoordinator": object}),
@@ -377,6 +379,33 @@ class CameraLiveTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.module.HomeAssistantError) as error:
             await entity.async_create_stream()
         self.assertNotIn("TOKEN", str(error.exception))
+
+    async def test_resolution_releases_old_stream_and_changes_only_the_target_channel(self):
+        entity, other = self.entity(), self.entity()
+        entity._description = self.module.LiveCameraDescription(
+            "nvr", "private-vendor", 1, True, ((100, "标清 · 640×360"), (101, "高清 · 1920×1080")),
+        )
+        bridge = entity._bridge
+        stream = types.SimpleNamespace(update_source=MagicMock(), stop=AsyncMock(), keepalive=True)
+        entity.stream = stream
+        service = self.module._async_set_stream_resolution
+        with self.assertRaisesRegex(self.module.HomeAssistantError, "不支持"):
+            await service(entity, types.SimpleNamespace(data={"resolution": "103"}))
+        bridge.async_close.assert_not_awaited()
+        self.assertNotIn("stream_resolution_options", other.extra_state_attributes)
+        with patch.object(self.module.MeariVideoBridge, "async_start", AsyncMock(return_value="http://127.0.0.1/new.ts")):
+            await service(entity, types.SimpleNamespace(data={"resolution": "101"}))
+            bridge.async_close.assert_awaited_once()
+            stream.update_source.assert_called_once_with("http://127.0.0.1/new.ts")
+            stream.stop.assert_not_awaited()
+            self.assertTrue(stream.keepalive)
+            self.assertIs(entity.stream, stream)
+            self.assertEqual(entity.extra_state_attributes["stream_resolution"], "101")
+            self.assertEqual(entity._bridge._live_stream_id, 101)
+            self.assertEqual(entity._bridge.diagnostics["connection_attempts"], 0)
+            other._bridge.async_close.assert_not_awaited()
+            await service(entity, types.SimpleNamespace(data={"resolution": "integration"}))
+            self.assertIsNone(entity._bridge._live_stream_id)
 
     async def test_added_entity_registers_removable_ha_stop_callback(self):
         entity = self.entity()

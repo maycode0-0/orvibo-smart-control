@@ -17,6 +17,7 @@ from .meari_channels import NVR_CHANNEL_PATH, NVR_PROPERTIES, _nvr_snapshot, sum
 from .meari_inventory import GROUPS, MAX_BODY_BYTES, build_inventory_request, build_vendor_request
 from .meari_probe_context import build_probe_context
 from .meari_session import _object, summarize_session_response
+from .meari_transport.live_quality import stream_resolutions
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class LiveCameraDescription:
     vendor_id: str = field(repr=False)
     channel_id: int
     is_nvr: bool
+    resolutions: tuple[tuple[int, str], ...] = ()
 
 
 def _devices(payload: object) -> list[tuple[int, Mapping[str, Any]]]:
@@ -84,13 +86,16 @@ def describe_live_cameras(
             if is_nvr and (channel.get("state") != 1 or channel.get("capability_codes", {}).get("p2p") != 2):
                 continue
             try:
-                build_probe_context(
+                context = build_probe_context(
                     raw, inventory, device_index=index, channel_id=channel_id,
                     channel_payload=channel_payload if is_nvr else None,
                 )
             except (ValueError, TypeError, OverflowError):
                 continue
-            result.append(LiveCameraDescription(str(device_id), uid, channel_id, is_nvr))
+            result.append(LiveCameraDescription(
+                str(device_id), uid, channel_id, is_nvr,
+                tuple(stream_resolutions(context["device"]).items()),
+            ))
     return result
 
 

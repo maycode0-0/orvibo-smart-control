@@ -98,6 +98,31 @@ HAOS 自带 FFmpeg；本集成声明 `ffmpeg` 与 `stream` 依赖，不需要额
 离线全量 856 项测试通过、无跳过，包含原有真实 FFmpeg 转码与 PyAV 解码，以及新增的
 配置、标清能力门控、VVP 请求字节、私有参数传递和诊断过滤回归。
 
+## 按摄像头切换分辨率（2.0.0b14）
+
+在支持此功能的 Soft Home Card 中，打开摄像头详情，在画面下方选择「分辨率」。
+只显示当前摄像头或 NVR 通道上报的档位。有分辨率数值时显示数值，其余使用标清、高清等档位名称。
+切换时会重新连接这一台摄像头的实时画面。选择「跟随集成设置」可恢复原来的默认或流畅档，
+重载集成也会恢复此设置。录像回放不使用实时预览的档位。
+
+也可在 HA 的开发者工具中调用 `orvibo_smart_control.set_camera_stream_resolution`，
+目标为实时 `camera` 实体，`resolution` 填 `stream_resolution_options` 属性里的键。
+播放器请求由实时能力复核，如果新回报里已没有所选档位，会按集成设置取流。
+`video_diagnostics.requested_stream_id` 记录实际请求的档位编号，实际画质需在设备上确认。
+
+例如，实体选项包含键 `101` 时可调用（替换示例实体，档位编号应加引号）：
+
+```yaml
+action: orvibo_smart_control.set_camera_stream_resolution
+target:
+  entity_id: camera.example_live
+data:
+  resolution: "101"
+```
+
+本轮 Python 3.12 全量 973 项测试通过，无跳过，包含真实 FFmpeg 与 PyAV。新功能尚未
+进行真机验证，档位名称和请求编号不能证明固件实际返回了对应画质或编码。
+
 ## 媒体与生命周期
 
 - 平台按 App 的 Device.uid == CameraInfo.deviceID 匹配选中的设备，按真实通道编号

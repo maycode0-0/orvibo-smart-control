@@ -94,6 +94,15 @@ class DescriptionTests(unittest.TestCase):
         channels = {"resultCode": 1001, "result": {"987654321": {"213": 8}}}
         self.assertEqual([d.device_id for d in self.describe(channels=channels)], ["orvibo-ipc"])
 
+    def test_resolution_options_follow_each_channel_and_exclude_unknown_profiles(self):
+        channels = channels_response()
+        channels["result"]["987654321"]["67"] = [
+            {"channel": 1, "caps": {"p2p": 2, "bps2": {"1": "1920x1080@20", "5": "unknown"}}},
+            {"channel": 3, "caps": {"p2p": 2, "bps": 1 << 2}},
+        ]
+        resolutions = {d.channel_id: dict(d.resolutions) for d in self.describe(channels=channels)}
+        self.assertEqual(resolutions, {1: {101: "高清 · 1920×1080"}, 3: {2: "240p"}, 0: {}})
+
 
 class BootstrapTests(unittest.IsolatedAsyncioTestCase):
     async def test_context_resolves_vendor_id_again_after_inventory_reorder(self):

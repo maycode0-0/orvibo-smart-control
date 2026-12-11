@@ -23,6 +23,13 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+if __package__:
+    from .live_quality import EXPLICIT_STREAM_IDS, stream_resolutions
+else:
+    # The isolated worker starts with -I, which excludes its directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from live_quality import EXPLICIT_STREAM_IDS, stream_resolutions
+
 MAX_INPUT_BYTES = 65536
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_MEDIA_BYTES = 24 * 1024 * 1024
@@ -147,6 +154,11 @@ def validate_context(value: object) -> dict:
     result = {**value, "timeout_seconds": float(timeout)}
     quality = value.get("stream_quality", "default")
     if quality not in ("default", "fluent") or (value.get("hdd") and quality != "default"):
+        raise ValueError("invalid_context")
+    if "live_stream_id" in value and (
+        "hdd" in value or type(value["live_stream_id"]) is not int
+        or value["live_stream_id"] not in EXPLICIT_STREAM_IDS
+    ):
         raise ValueError("invalid_context")
     if "hdd" in value:
         result["hdd"] = _hdd_protocol().validate_request(value["hdd"])
@@ -340,24 +352,12 @@ def _live_stream_id(context: dict) -> int:
     Static APK evidence: docs/meari-live-video.md, source quality section.
     A lower quality does not establish the returned codec or actual resolution.
     """
-    if context.get("stream_quality", "default") != "fluent":
-        return 0
-    capability = context["device"].get("capability")
-    caps = capability.get("caps") if isinstance(capability, dict) else None
-    if not isinstance(caps, dict) or caps.get("vst") == 1:
-        return 0
-    profiles = caps.get("bps2")
-    if isinstance(profiles, dict) and profiles:
-        # HomeMate labels profile 0 as SD. Do not substitute an HD/QHD profile
-        # when SD is absent: the default stream's actual quality is unknown.
-        return 100 if isinstance(profiles.get("0"), str) else 0
-    bps = caps.get("bps")
-    if type(bps) is int and 0 < bps <= 0xFFFFFFFF:
-        # Capability bits 1..9 map to the APK's fixed resolution table.
-        # Only the APK's SD entries (240P, 360P, 480P) are eligible.
-        for stream_id in (2, 1, 3):
-            if bps & (1 << stream_id):
-                return stream_id
+    options = stream_resolutions(context["device"])
+    selected = context.get("live_stream_id")
+    if selected in options:
+        return selected
+    if context.get("stream_quality", "default") == "fluent":
+        return next((stream_id for stream_id in (100, 2, 1, 3) if stream_id in options), 0)
     return 0
 
 

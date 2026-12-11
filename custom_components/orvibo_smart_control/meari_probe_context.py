@@ -257,6 +257,10 @@ def build_probe_context(
                     capability["caps"][key] = parent_capability["caps"][key]
                 else:
                     capability["caps"].pop(key, None)
+        else:
+            # Recorder-wide stream profiles do not describe a specific channel.
+            capability = {"caps": {key: value for key, value in parent_capability["caps"].items()
+                                   if key not in ("bps", "bps2")}}
     if capability["caps"].get("p2p") != 2:
         raise ValueError("unsupported_transport")
     device["capability"] = capability

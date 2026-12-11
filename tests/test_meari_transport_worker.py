@@ -179,6 +179,15 @@ class ProtocolTests(unittest.TestCase):
                 raw["stream_quality"] = "default"
                 self.assertEqual(WORKER._live_stream_id(raw), 0)
 
+    def test_explicit_resolution_is_limited_to_fresh_capability_and_live_mode(self):
+        raw = context()
+        raw["device"]["capability"] = {"caps": {"bps2": {"0": "640x360", "1": "1920x1080"}}}
+        self.assertEqual(WORKER._vvp(self.lib, WORKER.validate_context({**raw, "live_stream_id": 101}), 0x11FF, 3)[0x38], 101)
+        self.assertEqual(WORKER._live_stream_id({**raw, "live_stream_id": 102}), 0)
+        self.assertEqual(WORKER._live_stream_id({**raw, "live_stream_id": 102, "stream_quality": "fluent"}), 100)
+        with self.assertRaises(ValueError):
+            WORKER.validate_context({**raw, "live_stream_id": 101, "hdd": {"operation": "day", "date": "20261015"}})
+
     def test_native_auth_long_host_key_fixed_vector(self):
         raw = context()
         raw["device"]["hostKey"] = "0123456789abcdef0123456789abcdefMORE"
