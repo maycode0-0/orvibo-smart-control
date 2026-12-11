@@ -1,7 +1,7 @@
 # ORVIBO Smart Control
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![Version](https://img.shields.io/badge/version-2.0.0b14-2f6f4e.svg)](custom_components/orvibo_smart_control/manifest.json)
+[![Version](https://img.shields.io/badge/version-2.0.0b15-2f6f4e.svg)](custom_components/orvibo_smart_control/manifest.json)
 
 ORVIBO Smart Control 是一个面向 Home Assistant 的独立自定义集成。它把 MixPad
 网关局域网直连与 ORVIBO 云端协议放在同一条设备、状态和控制链路中：能在 LAN
@@ -10,11 +10,12 @@ ORVIBO Smart Control 是一个面向 Home Assistant 的独立自定义集成。�
 ## 2.0 版本
 
 `2.0.0b0` 基于 `0.2.6b17`，开启 `2.0` 版本线，包含基于 HomeMate 5.2.6.307
-逆向证据的协议重构。当前 `2.0.0b14` 增加按摄像头或 NVR 通道切换实时分辨率的服务，
-仅提供设备上报的已知档位，可恢复集成设置。本版继承 b13 的迟到开锁记录修复、b12 的
+逆向证据的协议重构。当前 `2.0.0b15` 增加摄像头及 NVR 通道的云台四向短移与停止，
+按设备和通道能力启用，实际动作仍待真机验证。本版继承 b14 的实时分辨率选择、
+b13 的迟到开锁记录修复、b12 的
 MixPad 场景播报确认及此前的灯光、音乐、视频和门锁功能。
 开发分支仍为 `2.0`，具体变更见
-[发布说明](docs/releases/2.0.0b14.md) 与 [CHANGELOG](CHANGELOG.md)。
+[发布说明](docs/releases/2.0.0b15.md) 与 [CHANGELOG](CHANGELOG.md)。
 
 本次统一类型 `0`、`116` 和其中虚拟 MixPad 调光器的亮度编码、回读及状态单位；
 为明确标记为 RF 的 `34/35` 窗帘提供开、关、停，不提供位置滑块或猜测的关闭状态。
@@ -72,7 +73,7 @@ LAN > 云端实时推送（SSL）> 云端快照（REST）> 乐观状态 > 初始
 ### 摄像机与录像机实时画面
 
 从 `0.2.6b4` 起，为匹配成功的 Meari XTS/p2p=2 摄像机及录像机在线通道创建 `camera` 实体。
-在市场/HACS 更新到 `v2.0.0b14` 并重启 Home Assistant，进入录像机设备页面，打开“通道 1”或
+在市场/HACS 更新到 `v2.0.0b15` 并重启 Home Assistant，进入录像机设备页面，打开“通道 1”或
 “通道 3”等摄像头实体；也可把实体加入图片概览卡片并设置 `camera_view: live`。
 HAOS 使用自带 FFmpeg，无需单独安装视频服务。首次连接需要获取授权和建立设备连接，
 可能需要数十秒；首次缩略图超时后再次打开即可复用正在建立的连接。
@@ -85,6 +86,9 @@ HAOS 使用自带 FFmpeg，无需单独安装视频服务。首次连接需要�
 档位键见实体属性 `stream_resolution_options`；支持此功能的 Soft Home Card 可在画面下方
 选择。切换会重新连接该通道；`integration` 恢复集成设置，重载集成也会复原。录像回放
 使用独立设置；实际分辨率及切换稳定性仍需真机确认，见 [实时视频指南](docs/meari-live-video.md)。
+
+`2.0.0b15` 为上报云台能力的 Meari 实时摄像头和 NVR 通道提供 `camera_ptz`，
+支持上下左右短移与停止。动作示例、仪表盘方向按钮和验证状态见 [云台控制](docs/meari-live-video.md#云台控制)。
 
 `2.0.0b6` 的共享读取修复允许 HA Stream 与 go2rtc 共用同一套实时接收和
 转码进程，避免第二个读取触发 `source_busy / 503`；慢连接单独退出，不中断其他读者。
@@ -352,8 +356,8 @@ custom_components/orvibo_smart_control/
 项目使用标准库 `unittest` 运行不依赖完整 Home Assistant 的测试，并由 CI 执行语法、
 身份、HACS 和 hassfest 校验。参与开发前请阅读 [贡献指南](CONTRIBUTING.md)。
 
-`2.0.0b14` 的 Python 3.12 全量离线测试 973 项通过、无跳过，包含真实 FFmpeg 转码与
-PyAV 连续解码；实际档位、分辨率及连续播放仍需升级后验证。详细结果见发布说明。
+`2.0.0b15` 的 Python 3.12 全量离线测试 980 项通过、无跳过，包含真实 FFmpeg 转码与
+PyAV 连续解码；云台实机转动和停止仍需升级后验证。详细结果见发布说明。
 
 ## 文档索引
 

@@ -123,6 +123,94 @@ data:
 本轮 Python 3.12 全量 973 项测试通过，无跳过，包含真实 FFmpeg 与 PyAV。新功能尚未
 进行真机验证，档位名称和请求编号不能证明固件实际返回了对应画质或编码。
 
+## 云台控制
+
+`2.0.0b15` 增加此功能。进入 HA「开发者工具 → 状态」，查看实时摄像头实体是否有
+`ptz_supported: true`。在「开发者工具 → 动作」中调用以下动作，或把它用于自动化。
+调用时可以关闭实时画面。将示例实体替换为自己的实时摄像头或 NVR 通道。
+
+```yaml
+action: orvibo_smart_control.camera_ptz
+target:
+  entity_id: camera.example_live
+data:
+  direction: left
+```
+
+`direction` 可填 `up`、`down`、`left`、`right` 或 `stop`。方向动作发送开始命令，
+收到云端响应后约 0.5 秒发送停止。若出现「云台停止命令未确认」，可单独重发 `stop`。
+当前支持四向短移和停止。录像机需要实际在线的通道上报云台能力。门锁截图和回放实体
+无法调用该动作。命令需云授权，纯 LAN 模式不可用。
+
+### 仪表盘方向按钮
+
+添加一张「手动」卡片，将下面全部 `camera.example_live` 换成支持云台的实时实体。
+
+```yaml
+type: picture-elements
+camera_image: camera.example_live
+camera_view: live
+elements:
+  - type: icon
+    icon: mdi:arrow-up
+    title: 上移
+    style: {left: 50%, top: 66%, color: white, background: "#222c", border-radius: 50%}
+    tap_action:
+      action: perform-action
+      perform_action: orvibo_smart_control.camera_ptz
+      target: {entity_id: camera.example_live}
+      data: {direction: up}
+  - type: icon
+    icon: mdi:arrow-left
+    title: 左移
+    style: {left: 40%, top: 79%, color: white, background: "#222c", border-radius: 50%}
+    tap_action:
+      action: perform-action
+      perform_action: orvibo_smart_control.camera_ptz
+      target: {entity_id: camera.example_live}
+      data: {direction: left}
+  - type: icon
+    icon: mdi:stop
+    title: 停止
+    style: {left: 50%, top: 79%, color: white, background: "#222c", border-radius: 50%}
+    tap_action:
+      action: perform-action
+      perform_action: orvibo_smart_control.camera_ptz
+      target: {entity_id: camera.example_live}
+      data: {direction: stop}
+  - type: icon
+    icon: mdi:arrow-right
+    title: 右移
+    style: {left: 60%, top: 79%, color: white, background: "#222c", border-radius: 50%}
+    tap_action:
+      action: perform-action
+      perform_action: orvibo_smart_control.camera_ptz
+      target: {entity_id: camera.example_live}
+      data: {direction: right}
+  - type: icon
+    icon: mdi:arrow-down
+    title: 下移
+    style: {left: 50%, top: 92%, color: white, background: "#222c", border-radius: 50%}
+    tap_action:
+      action: perform-action
+      perform_action: orvibo_smart_control.camera_ptz
+      target: {entity_id: camera.example_live}
+      data: {direction: down}
+```
+
+### 协议依据与验证
+
+本地 HomeMate APK 5.2.6.307 的 SHA-256 与 [首帧协议](meari-video-probe.md) 相同。
+JADX 导出 `com/orvibo/homemate/device/meari/video/k.java:340–370` 将四向动作送入
+`MeariUser.startPTZControl` 和 `stopPTZControl`。后者和 `MeariDeviceUtil.isSupportPtz/isPtz2`
+确定 IoT 分流、能力与命令组。IoT 开始命令传 `ps/ts/zs`，停止传空对象，
+`MeariIotManager.setDeviceConfig` 与 `SdkUtils.setParamsJson` 将 NVR 通道号放在外层 `channel`。
+Apktool smali 交叉确认 OpenAPI 请求的通道字段和休眠目标。
+
+离线回归覆盖能力与权限、IPC 和 NVR 载荷、请求签名、通道失效、回放隔离和取消后的停止。
+发版前 Python 3.12 全量 980 项测试通过，无跳过（34.362 秒），包含真实 FFmpeg 与 PyAV。
+真实摄像头是否接受命令、实际转动及停止效果待验证，`hardware_verified` 保持 false。
+
 ## 媒体与生命周期
 
 - 平台按 App 的 Device.uid == CameraInfo.deviceID 匹配选中的设备，按真实通道编号
