@@ -24,6 +24,12 @@ import aiohttp
 from .meari_session import _object, _present
 
 DEVICE_LIST_PATH = "/v1/app/device/info/get"
+IOT_CONFIG_PATH = "/v2/app/config/pf/init"
+_VENDOR_PARAMETERS = {
+    DEVICE_LIST_PATH: {"funSwitch"},
+    "/v1/app/nvr/iot/model/get/batch": {"snIdentifier"},
+    IOT_CONFIG_PATH: {"iotType"},
+}
 MAX_BODY_BYTES = 2_000_000
 MAX_DEVICES = 512
 GROUPS = (
@@ -57,7 +63,7 @@ def _api_url(value: object, path: str = DEVICE_LIST_PATH) -> str:
         pass
     else:
         raise ValueError("ip_endpoint")
-    if path not in (DEVICE_LIST_PATH, "/v1/app/nvr/iot/model/get/batch"):
+    if path not in _VENDOR_PARAMETERS:
         raise ValueError("unsupported_api_path")
     return value.rstrip("/") + path
 
@@ -98,8 +104,7 @@ def build_vendor_request(
         "signatureMethod": "HMAC-SHA1", "signatureVersion": "1.0",
         "timestamp": timestamp, "signatureNonce": str(now_ms),
     }
-    expected_keys = {"funSwitch"} if path == DEVICE_LIST_PATH else {"snIdentifier"}
-    if set(extra_params) != expected_keys or any(
+    if set(extra_params) != _VENDOR_PARAMETERS[path] or any(
         not isinstance(key, str) or key in params or key == "signature"
         or not isinstance(value, str) or len(value) > 16384
         for key, value in extra_params.items()

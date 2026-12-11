@@ -1,13 +1,18 @@
 """Stable identity, selected channel and private live bootstrap regressions."""
 import asyncio
+import base64
 import copy
+import hmac
 import importlib
 import json
-from pathlib import Path
 import sys
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad
 
 ROOT = Path(__file__).parents[1] / "custom_components" / "orvibo_smart_control"
 PACKAGE = "orvibo_live_tests"
@@ -48,6 +53,30 @@ SELECTED = {
     "orvibo-nvr": {"uid": "nvr-vendor", "device_name": "NVR"},
     "orvibo-ipc": {"uid": "ipc-vendor", "device_name": "Camera"},
 }
+
+
+def ptz_fixtures():
+    inventory = inventory_response()
+    recorder = inventory["nvr-neutral"][0]
+    recorder.update(protocolVersion=4, deviceSignature="DEVICE-TOKEN", t=1781234567890)
+    recorder["capability"]["caps"]["ptz"] = 1
+    channels = channels_response()
+    channels["result"]["987654321"]["67"][2] = {
+        "channel": 3, "ver": 20, "caps": {"p2p": 2, "spp": 2, "ptz2": 1, "nhc": 1},
+    }
+    expire = "1790000000000"
+    key = base64.b64encode(f"1231a{expire}".encode())[:16]
+    access = base64.b64encode(b'{"accessid":"ACCESS-ID","accesskey":"ACCESS-KEY"}')
+    platform = {"resultCode": 1001, "result": {"pfApi": {
+        "openapi": {"domain": "https://openapi.example.invalid/ppstrongs"},
+        "platform": {
+            "expireTime": expire,
+            "signature": base64.b64encode(AES.new(key, AES.MODE_CBC, iv=key).encrypt(
+                pad(access + b"-suffix", AES.block_size),
+            )).decode().rstrip("="),
+        },
+    }}}
+    return inventory, channels, platform
 
 
 class DescriptionTests(unittest.TestCase):
@@ -103,8 +132,123 @@ class DescriptionTests(unittest.TestCase):
         resolutions = {d.channel_id: dict(d.resolutions) for d in self.describe(channels=channels)}
         self.assertEqual(resolutions, {1: {101: "高清 · 1920×1080"}, 3: {2: "240p"}, 0: {}})
 
+    def test_ptz_requires_own_channel_capability_or_ipc_feature_and_permission(self):
+        inventory, channels, _ = ptz_fixtures()
+        ipc = inventory["ipc"][0]
+        ipc["protocolVersion"] = 4
+        ipc["capability"]["caps"]["ptz"] = 1
+        flags = {d.channel_id: d.ptz_supported for d in self.describe(inventory, channels)}
+        self.assertEqual(flags, {1: False, 3: True, 0: True})
+        ipc["asFriend"] = True
+        flags = {d.channel_id: d.ptz_supported for d in self.describe(inventory, channels)}
+        self.assertFalse(flags[0])
+        ipc["shareCustomerAccess"] = '{"ptzControl":1}'
+        flags = {d.channel_id: d.ptz_supported for d in self.describe(inventory, channels)}
+        self.assertTrue(flags[0])
+
 
 class BootstrapTests(unittest.IsolatedAsyncioTestCase):
+    def ptz_bootstrap(self, response=None):
+        from test_meari_inventory import FakeResponse
+
+        inventory, channels, config = ptz_fixtures()
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith(live.NVR_CHANNEL_PATH):
+                payload = channels
+            elif url.endswith(live.IOT_CONFIG_PATH):
+                payload = config
+            elif response is not None:
+                payload = response(kwargs["params"])
+            else:
+                payload = {"action": "set"}
+            return FakeResponse(json.dumps(payload).encode())
+
+        http = types.SimpleNamespace(
+            post=lambda *a, **k: FakeResponse(json.dumps(inventory).encode()), get=get,
+        )
+        ssl = types.SimpleNamespace(connected=True, send_meari_session=AsyncMock(return_value=session_response()))
+        bootstrap = live.LiveCameraBootstrap(types.SimpleNamespace(ssl_client=ssl), http)
+        return bootstrap, calls, inventory, channels
+
+    async def test_ptz_sends_signed_move_then_stop_to_actual_recorder_channel(self):
+        bootstrap, calls, _, _ = self.ptz_bootstrap()
+        description = live.LiveCameraDescription("orvibo-nvr", "nvr-vendor", 3, True, ptz_supported=True)
+        with patch.object(live, "PTZ_MOVE_SECONDS", 0):
+            await bootstrap.async_camera_ptz(description, "left")
+
+        channels, config, move, stop = calls
+        self.assertTrue(channels[0].endswith(live.NVR_CHANNEL_PATH))
+        self.assertTrue(config[0].endswith(live.IOT_CONFIG_PATH))
+        self.assertEqual(config[1]["params"]["iotType"], "4")
+        for (url, kwargs), expected_iot in zip((move, stop), (
+            {"841": '{"ps":-80,"ts":0,"zs":0}'}, {"842": "{}"},
+        ), strict=True):
+            self.assertEqual(url, "https://openapi.example.invalid/ppstrongs/openapi/device/config")
+            self.assertFalse(kwargs["allow_redirects"])
+            params = kwargs["params"]
+            self.assertEqual(params["deviceid"], "0000000987654321")
+            self.assertEqual(params["token"], "DEVICE-TOKEN")
+            self.assertEqual(params["clientid"], "123")
+            self.assertEqual(params["t"], "1781234567890")
+            self.assertEqual(params["target"], "dormancy")
+            expected_sign = hmac.digest(
+                b"ACCESS-KEY", f'GET\n\n\n{params["expires"]}\n/openapi/device/config\nset'.encode(), "sha1",
+            )
+            self.assertEqual(base64.b64decode(params["signature"]), expected_sign)
+            self.assertEqual(json.loads(base64.b64decode(params["params"])), {
+                "action": "set", "name": "iot", "code": 100001, "channel": 3, "iot": expected_iot,
+            })
+
+    async def test_ptz_rejects_stale_or_ambiguous_channel_before_writing(self):
+        bootstrap, calls, _, channels = self.ptz_bootstrap()
+        properties = channels["result"]["987654321"]
+        properties["67"].append(properties["67"][2])
+        description = live.LiveCameraDescription("orvibo-nvr", "nvr-vendor", 3, True, ptz_supported=True)
+        with self.assertRaisesRegex(ValueError, "^ptz_unsupported$"):
+            await bootstrap.async_camera_ptz(description, "left")
+        self.assertEqual(len(calls), 1)
+        properties["67"].pop()
+        properties["1015"] = {"state": [{"channel": 3, "state": 0}]}
+        with self.assertRaisesRegex(ValueError, "^ptz_unsupported$"):
+            await bootstrap.async_camera_ptz(description, "left")
+        self.assertEqual(len(calls), 2)
+
+    async def test_ipc_cancelled_during_move_still_sends_stop_without_channel(self):
+        started = asyncio.Event()
+        commands = []
+
+        def response(params):
+            payload = json.loads(base64.b64decode(params["params"]))
+            commands.append(payload)
+            self.assertNotIn("target", params)
+            started.set()
+            return {"action": "set"}
+
+        bootstrap, _, inventory, _ = self.ptz_bootstrap(response)
+        ipc = inventory["ipc"][0]
+        ipc.update(protocolVersion=4, deviceSignature="IPC-TOKEN", t=123)
+        ipc["capability"]["caps"]["ptz"] = 1
+        description = live.LiveCameraDescription("orvibo-ipc", "ipc-vendor", 0, False, ptz_supported=True)
+        task = asyncio.create_task(bootstrap.async_camera_ptz(description, "up"))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual([cmd["iot"] for cmd in commands], [
+            {"807": '{"ps":0,"ts":20,"zs":0}'}, {"808": "{}"},
+        ])
+        self.assertTrue(all("channel" not in cmd for cmd in commands))
+
+    async def test_ptz_stop_rejection_reports_fixed_error(self):
+        bootstrap, calls, _, _ = self.ptz_bootstrap(lambda _: {"errid": 401, "errstr": "PRIVATE"})
+        description = live.LiveCameraDescription("orvibo-nvr", "nvr-vendor", 3, True, ptz_supported=True)
+        with self.assertRaisesRegex(ValueError, "^ptz_stop_unconfirmed$"):
+            await bootstrap.async_camera_ptz(description, "stop")
+        self.assertEqual(len(calls), 3)
+
     async def test_context_resolves_vendor_id_again_after_inventory_reorder(self):
         bootstrap = live.LiveCameraBootstrap(object(), object())
         inventory = inventory_response()

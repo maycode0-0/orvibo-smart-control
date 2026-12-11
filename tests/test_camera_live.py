@@ -97,6 +97,59 @@ class CameraLiveTests(unittest.IsolatedAsyncioTestCase):
     def descriptions(self, *channels):
         return [self.module.LiveCameraDescription("nvr", "vendor-nvr", c, True) for c in channels]
 
+    async def test_ptz_service_targets_live_channels_and_updates_discovered_capability(self):
+        platform = self.module.async_get_current_platform.return_value
+        platform.reset_mock()
+        original = self.descriptions(1, 3)
+        coordinator, entry, entities, bootstrap, refresh, _ = await self.discovery_platform(original)
+        bootstrap.async_camera_ptz = AsyncMock()
+        registrations = {
+            name: (schema, handler)
+            for name, schema, handler in (call.args for call in platform.async_register_entity_service.call_args_list)
+        }
+        schema, handler = registrations["camera_ptz"]
+        call = types.SimpleNamespace(data={"direction": next(iter(schema.values()))("right")})
+        live, playback, other, _ = entities
+        supported = self.module.LiveCameraDescription("nvr", "vendor-nvr", 1, True, ptz_supported=True)
+        bootstrap.discover.return_value = [supported, original[1]]
+        await refresh(None)
+        self.assertTrue(live.extra_state_attributes["ptz_supported"])
+        self.assertNotIn("ptz_supported", playback.extra_state_attributes)
+        await handler(live, call)
+        bootstrap.async_camera_ptz.assert_awaited_once_with(original[0], "right")
+        for entity in (playback, other):
+            with self.assertRaises(self.module.HomeAssistantError):
+                await handler(entity, call)
+        coordinator.devices["nvr"]["uid"] = "replacement-vendor"
+        with self.assertRaises(self.module.HomeAssistantError):
+            await handler(live, call)
+        self.assertEqual(bootstrap.async_camera_ptz.await_count, 1)
+        for remove in entry.removers:
+            remove()
+
+    async def test_unload_cancels_ptz_command_before_releasing_entity(self):
+        supported = self.module.LiveCameraDescription("nvr", "vendor-nvr", 1, True, ptz_supported=True)
+        _, entry, (live, _), bootstrap, _, _ = await self.discovery_platform([supported])
+        started = asyncio.Event()
+        cleanup = asyncio.Event()
+
+        async def move(*_args):
+            try:
+                started.set()
+                await asyncio.Future()
+            finally:
+                cleanup.set()
+
+        bootstrap.async_camera_ptz = move
+        task = asyncio.create_task(live.async_camera_ptz("left"))
+        await asyncio.wait_for(started.wait(), 2)
+        await live.async_will_remove_from_hass()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(cleanup.is_set())
+        for remove in entry.removers:
+            remove()
+
     async def test_recovered_channel_is_added_once_without_starting_video(self):
         _, entry, entities, bootstrap, refresh, _ = await self.discovery_platform(self.descriptions(1))
         original = entities[:]

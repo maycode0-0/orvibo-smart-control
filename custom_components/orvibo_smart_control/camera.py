@@ -33,6 +33,7 @@ from .const import (
 )
 from .camera_metadata import camera_stream_supported
 from .meari_live import LiveCameraBootstrap, LiveCameraDescription
+from .meari_ptz import PTZ_DIRECTIONS
 from .meari_stream import MeariVideoBridge, _finish_uninterrupted
 from .meari_transport.live_quality import EXPLICIT_STREAM_IDS
 from .meari_hdd import DATA_KEY, async_query_hdd, validate_request
@@ -48,6 +49,13 @@ async def _async_set_stream_resolution(entity: Camera, call: Any) -> None:
     if not isinstance(entity, OrviboLiveCamera) or isinstance(entity, OrviboHddCamera):
         raise HomeAssistantError("请选择欧瑞博实时摄像头实体")
     await entity.async_set_stream_resolution(call.data["resolution"])
+
+
+async def _async_camera_ptz(entity: Camera, call: Any) -> None:
+    if not isinstance(entity, OrviboLiveCamera) or isinstance(entity, OrviboHddCamera):
+        raise HomeAssistantError("请选择欧瑞博实时摄像头实体")
+    await entity.async_camera_ptz(call.data["direction"])
+
 
 try:
     _PLACEHOLDER_IMAGE = (
@@ -80,12 +88,18 @@ async def async_setup_entry(
 
     video_devices = selected_video_devices()
     if video_devices:
-        async_get_current_platform().async_register_entity_service(
+        platform = async_get_current_platform()
+        platform.async_register_entity_service(
             "set_camera_stream_resolution",
             {vol.Required("resolution"): vol.In(
                 (INTEGRATION_RESOLUTION, *map(str, sorted(EXPLICIT_STREAM_IDS))),
             )},
             _async_set_stream_resolution,
+        )
+        platform.async_register_entity_service(
+            "camera_ptz",
+            {vol.Required("direction"): vol.In(PTZ_DIRECTIONS)},
+            _async_camera_ptz,
         )
         bootstrap = LiveCameraBootstrap(coordinator, async_get_clientsession(hass))
         try:
@@ -97,7 +111,7 @@ async def async_setup_entry(
         quality = config_entry.options.get(CONF_CAMERA_STREAM_QUALITY, DEFAULT_CAMERA_STREAM_QUALITY)
         if quality not in CAMERA_STREAM_QUALITIES:
             quality = DEFAULT_CAMERA_STREAM_QUALITY
-        known_channels: set[tuple[str, int]] = set()
+        known_channels: dict[tuple[str, int], OrviboLiveCamera] = {}
 
         def new_cameras(descriptions: list[LiveCameraDescription]) -> list[OrviboLiveCamera]:
             current_devices = selected_video_devices()
@@ -105,10 +119,11 @@ async def async_setup_entry(
             for description in descriptions:
                 key = (description.device_id, description.channel_id)
                 device = current_devices.get(description.device_id)
-                if (
-                    key in known_channels or device is None
-                    or device.get("uid") != description.vendor_id
-                ):
+                if device is None or device.get("uid") != description.vendor_id:
+                    continue
+                if known := known_channels.get(key):
+                    if known._description.vendor_id == description.vendor_id:
+                        known._update_ptz_support(description.ptz_supported)
                     continue
                 live = OrviboLiveCamera(
                     coordinator, device, description, bootstrap, binary,
@@ -120,7 +135,7 @@ async def async_setup_entry(
                 live._playback = playback
                 cameras.extend((live, playback))
                 # Deduplicate by stable entity identity, even if vendor UID changes.
-                known_channels.add(key)
+                known_channels[key] = live
             return cameras
 
         entities.extend(new_cameras(descriptions))
@@ -247,12 +262,45 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
         self._bridge = self._new_live_bridge(None)
         self._closed = False
         self._playback = None
+        self._ptz_supported = description.ptz_supported
+        self._ptz_lock = asyncio.Lock()
+        self._ptz_task: asyncio.Task | None = None
 
     def _new_live_bridge(self, stream_id: int | None) -> MeariVideoBridge:
         return MeariVideoBridge(
             self._ffmpeg_binary, lambda: self._bootstrap.context(self._description),
             stream_quality=self._stream_quality, live_stream_id=stream_id,
         )
+
+    def _update_ptz_support(self, supported: bool) -> None:
+        if self._ptz_supported != supported:
+            self._ptz_supported = supported
+            if getattr(self, "hass", None) is not None:
+                self.async_write_ha_state()
+
+    async def async_camera_ptz(self, direction: str) -> None:
+        async with self._ptz_lock:
+            device = self.coordinator.devices.get(self._description.device_id, {})
+            if self._closed or device.get("uid") != self._description.vendor_id:
+                raise HomeAssistantError("摄像头已离线或设备已更换")
+            if not self._ptz_supported:
+                raise HomeAssistantError("当前摄像头或通道不支持云台控制")
+            self._ptz_task = asyncio.create_task(
+                self._bootstrap.async_camera_ptz(self._description, direction),
+            )
+            try:
+                await self._ptz_task
+            except ValueError as error:
+                if str(error) == "ptz_unsupported":
+                    self._update_ptz_support(False)
+                    raise HomeAssistantError("当前摄像头或通道不支持云台控制") from None
+                if str(error) == "ptz_stop_unconfirmed":
+                    raise HomeAssistantError("云台停止命令未确认，可重新调用停止") from None
+                raise HomeAssistantError("云台命令发送失败，请检查摄像头和云端连接") from None
+            except (OSError, TimeoutError):
+                raise HomeAssistantError("云台命令发送失败，请检查摄像头和云端连接") from None
+            finally:
+                self._ptz_task = None
 
     async def async_set_stream_resolution(self, resolution: str) -> None:
         """Replace the stream for this channel on the next playback request."""
@@ -332,6 +380,10 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
         self._closed = True
 
         async def cleanup() -> None:
+            if self._ptz_task is not None:
+                task = self._ptz_task
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             async with self._stream_lock:
                 await self._release_stream()
 
@@ -366,6 +418,7 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
             "output_codec": "h264",
             "audio_supported": False,
             "video_mode": "live",
+            "ptz_supported": self._ptz_supported,
             "hdd_playback_supported": self._description.is_nvr,
             "hdd_playback_entity_id": (
                 getattr(self._playback, "entity_id", None) if self._description.is_nvr else None

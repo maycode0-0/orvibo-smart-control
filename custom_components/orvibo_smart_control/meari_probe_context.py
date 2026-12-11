@@ -150,7 +150,9 @@ def _selected_device(payload: object, index: int) -> tuple[Mapping[str, Any], st
     raise ValueError("device_not_found")
 
 
-def _selected_channel(payload: object, serial: str, channel_id: int) -> Mapping[str, Any]:
+def _selected_channel(
+    payload: object, serial: str, channel_id: int, *, require_online: bool = False,
+) -> Mapping[str, Any]:
     raw = _object(payload)
     if _number(raw.get("resultCode")) != 1001:
         raise ValueError("channel_response_invalid")
@@ -164,7 +166,7 @@ def _selected_channel(payload: object, serial: str, channel_id: int) -> Mapping[
     selected_state = _number(matching[0].get("state"))
     if selected_state is None:
         raise ValueError("channel_response_invalid")
-    if selected_state == 0:
+    if selected_state == 0 or (require_online and selected_state != 1):
         raise ValueError("channel_offline")
     raw_caps = properties.get("67")
     if isinstance(raw_caps, str) and len(raw_caps) <= 512_000:
@@ -173,10 +175,12 @@ def _selected_channel(payload: object, serial: str, channel_id: int) -> Mapping[
         except (ValueError, RecursionError):
             raw_caps = None
     if isinstance(raw_caps, list):
-        for raw_capability in raw_caps:
-            capability = _object(raw_capability)
-            if _number(capability.get("channel")) == channel_id:
-                return capability
+        matches = [
+            capability for item in raw_caps
+            if _number((capability := _object(item)).get("channel")) == channel_id
+        ]
+        if matches and (not require_online or len(matches) == 1):
+            return matches[0]
     return {}
 
 
