@@ -382,6 +382,31 @@ probe_video_stream:
       description: zh 或 en，默认 zh
       example: "zh"
 
+camera_ptz:
+  name: 摄像头云台控制
+  description: 短按移动支持云台的 Meari 实时摄像头，或发送停止命令。
+  target:
+    entity:
+      integration: orvibo_smart_control
+      domain: camera
+  fields:
+    direction:
+      name: 方向
+      required: true
+      selector:
+        select:
+          options:
+            - label: 向上
+              value: up
+            - label: 向下
+              value: down
+            - label: 向左
+              value: left
+            - label: 向右
+              value: right
+            - label: 停止
+              value: stop
+
 set_camera_stream_resolution:
   name: 设置摄像头实时分辨率
   description: 选择当前实时摄像头上报的分辨率档位。正在播放的画面会重新连接。

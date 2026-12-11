@@ -6,17 +6,30 @@ refreshed in memory for each connection; inventory positions are never saved.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import json
 from typing import Any
 
 import aiohttp
 
-from .meari_channels import NVR_CHANNEL_PATH, NVR_PROPERTIES, _nvr_snapshot, summarize_nvr_channels
-from .meari_inventory import GROUPS, MAX_BODY_BYTES, build_inventory_request, build_vendor_request
-from .meari_probe_context import build_probe_context
+from .meari_channels import (
+    NVR_CHANNEL_PATH,
+    NVR_PROPERTIES,
+    _nvr_snapshot,
+    summarize_nvr_channels,
+)
+from .meari_inventory import (
+    GROUPS,
+    IOT_CONFIG_PATH,
+    MAX_BODY_BYTES,
+    build_inventory_request,
+    build_vendor_request,
+)
+from .meari_probe_context import _selected_channel, build_probe_context
+from .meari_ptz import PTZ_DIRECTIONS, PTZ_MOVE_SECONDS, PtzRequest, ptz_codes
 from .meari_session import _object, summarize_session_response
+from .meari_stream import _finish_uninterrupted
 from .meari_transport.live_quality import stream_resolutions
 
 
@@ -29,6 +42,7 @@ class LiveCameraDescription:
     channel_id: int
     is_nvr: bool
     resolutions: tuple[tuple[int, str], ...] = ()
+    ptz_supported: bool = False
 
 
 def _devices(payload: object) -> list[tuple[int, Mapping[str, Any]]]:
@@ -55,6 +69,19 @@ def _vendor_id(row: Mapping[str, Any]) -> str:
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
     return value if isinstance(value, str) and 0 < len(value) <= 128 else ""
+
+
+def _ptz_capability(
+    row: Mapping[str, Any], channels: object, channel_id: int, is_nvr: bool,
+) -> object:
+    if not is_nvr:
+        return row.get("capability")
+    if channel_id > 0:
+        try:
+            return _selected_channel(channels, row.get("snNum", ""), channel_id, require_online=True)
+        except ValueError:
+            pass
+    return None
 
 
 def describe_live_cameras(
@@ -95,17 +122,23 @@ def describe_live_cameras(
             result.append(LiveCameraDescription(
                 str(device_id), uid, channel_id, is_nvr,
                 tuple(stream_resolutions(context["device"]).items()),
+                ptz_supported=ptz_codes(
+                    row, _ptz_capability(row, channel_payload, channel_id, is_nvr),
+                ) is not None,
             ))
     return result
 
 
-async def _request_json(session: Any, method: str, request: tuple) -> Mapping[str, Any]:
+async def _request_json(
+    session: Any, method: str, request: tuple, *, timeout: float = 20,
+    openapi: bool = False,
+) -> Mapping[str, Any]:
     url, params, headers = request
     kwargs = {"params" if method == "get" else "data": params}
     try:
         async with getattr(session, method)(
             url, **kwargs, headers=headers, allow_redirects=False,
-            timeout=aiohttp.ClientTimeout(total=20), raise_for_status=False,
+            timeout=aiohttp.ClientTimeout(total=timeout), raise_for_status=False,
         ) as response:
             if response.status != 200:
                 raise ValueError("video_cloud_unavailable")
@@ -115,7 +148,12 @@ async def _request_json(session: Any, method: str, request: tuple) -> Mapping[st
                 if len(body) > MAX_BODY_BYTES:
                     raise ValueError("video_cloud_response_limit")
             payload = json.loads(body)
-            if not isinstance(payload, Mapping) or str(payload.get("resultCode")) != "1001":
+            if not isinstance(payload, Mapping) or not payload:
+                raise ValueError("video_cloud_unavailable")
+            if openapi:
+                if "errid" in payload:
+                    raise ValueError("ptz_cloud_rejected")
+            elif str(payload.get("resultCode")) != "1001":
                 raise ValueError("video_cloud_unavailable")
             return payload
     except (aiohttp.ClientError, OSError, ValueError, RecursionError, TimeoutError):
@@ -164,15 +202,66 @@ class LiveCameraBootstrap:
 
     async def context(self, description: LiveCameraDescription) -> dict[str, Any]:
         async with self._lock, asyncio.timeout(60):
-            raw, inventory = await self._inventory()
-            matches = [(index, row) for index, row in _devices(inventory) if _vendor_id(row) == description.vendor_id]
-            if len(matches) != 1:
-                raise ValueError("video_device_unavailable")
-            index, row = matches[0]
-            if (str(row.get("devTypeID")) == "11") != description.is_nvr:
-                raise ValueError("video_device_changed")
-            channels = await self._channels(raw, [row.get("snNum")]) if description.is_nvr else None
+            raw, inventory, index, _, channels = await self._resolve(description)
             return build_probe_context(
                 raw, inventory, device_index=index, channel_id=description.channel_id,
                 channel_payload=channels, timeout_seconds=45,
             )
+
+    async def _resolve(
+        self, description: LiveCameraDescription,
+    ) -> tuple[object, object, int, Mapping[str, Any], object]:
+        raw, inventory = await self._inventory()
+        matches = [(index, row) for index, row in _devices(inventory) if _vendor_id(row) == description.vendor_id]
+        if len(matches) != 1:
+            raise ValueError("video_device_unavailable")
+        index, row = matches[0]
+        if (str(row.get("devTypeID")) == "11") != description.is_nvr:
+            raise ValueError("video_device_changed")
+        channels = None
+        if description.is_nvr:
+            serial = row.get("snNum")
+            if not isinstance(serial, str) or not serial:
+                raise ValueError("video_device_unavailable")
+            channels = await self._channels(raw, [serial])
+        return raw, inventory, index, row, channels
+
+    async def async_camera_ptz(self, description: LiveCameraDescription, direction: str) -> None:
+        """Resolve the device again before sending either half of a timed move."""
+        if direction not in PTZ_DIRECTIONS:
+            raise ValueError("ptz_invalid_direction")
+        async with self._lock, asyncio.timeout(60):
+            raw, _, _, row, channels = await self._resolve(description)
+        channel_id = description.channel_id
+        if str(row.get("devTypeID")) not in ("2", "11") or (not description.is_nvr and channel_id != 0):
+            raise ValueError("ptz_unsupported")
+        capability = _ptz_capability(row, channels, channel_id, description.is_nvr)
+        codes = ptz_codes(row, capability)
+        if codes is None:
+            raise ValueError("ptz_unsupported")
+        config = await _request_json(self.http_session, "get", build_vendor_request(
+            raw, IOT_CONFIG_PATH, {"iotType": "4"},
+        ))
+        request = PtzRequest.from_session(raw, config, row, capability, channel_id, codes)
+
+        async def send(command: str) -> None:
+            await _request_json(
+                self.http_session, "get", request.command(command), timeout=6, openapi=True,
+            )
+
+        async def stop() -> None:
+            try:
+                await send("stop")
+            except ValueError:
+                raise ValueError("ptz_stop_unconfirmed") from None
+
+        if direction == "stop":
+            await _finish_uninterrupted(stop())
+            return
+        try:
+            # Wait for the start request to finish before sending stop, even if
+            # the calling automation is cancelled while the request is in flight.
+            await _finish_uninterrupted(send(direction))
+            await asyncio.sleep(PTZ_MOVE_SECONDS)
+        finally:
+            await _finish_uninterrupted(stop())

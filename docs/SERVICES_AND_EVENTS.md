@@ -4,7 +4,7 @@
 把请求发送给错误的家庭。可以在“设置 -> 设备与服务 -> ORVIBO Smart Control”中找到
 配置项 ID。
 
-本文覆盖至 `2.0.0b14`（含摄像头实时分辨率选择）。新增的原生调光和 RF 窗帘使用 HA
+本文覆盖至 `2.0.0b15`（含摄像头实时分辨率选择与云台）。新增的原生调光和 RF 窗帘使用 HA
 标准实体动作，没有新增集成专用服务；完整支持条件见 [设备支持矩阵](DEVICE_SUPPORT.md)。
 
 ## 灯光与窗帘标准动作
@@ -44,6 +44,7 @@
 | `inspect_video_channels` | 查询 NVR 通道云端快照      | 容量、实际通道和有限状态码            |
 | `probe_video_stream`  | 限时连接指定通道并检查编码首帧 | 阶段、帧/字节计数；不执行解码         |
 | `set_camera_stream_resolution` | 按目标实时摄像头选择分辨率档位 | 无；通过实体属性查看选择和可用档位 |
+| `camera_ptz` | 对支持云台的实时摄像头或 NVR 通道执行四向短移或停止 | 无；失败时返回动作错误 |
 | `search_hdd_recordings` | 查询硬盘/存储卡日期或片段   | `stage`、`recording_days` 或 `fragments` |
 | `start_hdd_playback` | 选择回放起始时间               | `playback_selected`，不表示已收到录像 |
 | `stop_hdd_playback` | 关闭对应回放连接                | `playback_stopped` 或失败阶段         |
@@ -68,6 +69,13 @@ data:
 切换会重连目标通道，保留预加载设置；`integration` 恢复集成的默认或流畅配置，
 重载集成也会恢复。开流按最新通道能力复核，档位消失时回退集成设置。选择与实际
 输出的分辨率分别记录，操作和验证边界见 [实时视频](meari-live-video.md)。
+
+## 摄像头云台
+
+在开发者工具的「动作」中调用 `orvibo_smart_control.camera_ptz`，目标为
+`ptz_supported: true` 的实时摄像头实体。方向为 `up`、`down`、`left`、`right`
+或 `stop`。四个方向在开始请求返回后等待约 0.5 秒，再自动发送停止。
+仪表盘配置和协议范围见 [云台控制](meari-live-video.md#云台控制)。
 
 ## MixPad 文字播报
 
