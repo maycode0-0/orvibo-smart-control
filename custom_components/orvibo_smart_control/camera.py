@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.ffmpeg import get_ffmpeg_manager
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -22,7 +23,7 @@ from homeassistant.exceptions import HomeAssistantError, PlatformNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback, async_get_current_platform
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -33,12 +34,20 @@ from .const import (
 from .camera_metadata import camera_stream_supported
 from .meari_live import LiveCameraBootstrap, LiveCameraDescription
 from .meari_stream import MeariVideoBridge, _finish_uninterrupted
+from .meari_transport.live_quality import EXPLICIT_STREAM_IDS
 from .meari_hdd import DATA_KEY, async_query_hdd, validate_request
 from .coordinator import OrviboSmartControlCoordinator
 from .device_types import DeviceCategory, classify_device
 from .selection import selected_device_ids
 
 _LOGGER = logging.getLogger(__name__)
+INTEGRATION_RESOLUTION = "integration"
+
+
+async def _async_set_stream_resolution(entity: Camera, call: Any) -> None:
+    if not isinstance(entity, OrviboLiveCamera) or isinstance(entity, OrviboHddCamera):
+        raise HomeAssistantError("请选择欧瑞博实时摄像头实体")
+    await entity.async_set_stream_resolution(call.data["resolution"])
 
 try:
     _PLACEHOLDER_IMAGE = (
@@ -71,6 +80,13 @@ async def async_setup_entry(
 
     video_devices = selected_video_devices()
     if video_devices:
+        async_get_current_platform().async_register_entity_service(
+            "set_camera_stream_resolution",
+            {vol.Required("resolution"): vol.In(
+                (INTEGRATION_RESOLUTION, *map(str, sorted(EXPLICIT_STREAM_IDS))),
+            )},
+            _async_set_stream_resolution,
+        )
         bootstrap = LiveCameraBootstrap(coordinator, async_get_clientsession(hass))
         try:
             descriptions = await bootstrap.discover(video_devices)
@@ -223,12 +239,55 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
             f"{device.get('device_name') or '录像机'} 通道 {description.channel_id}"
             if description.is_nvr else f"{device.get('device_name') or '摄像机'} 实时画面"
         )
-        self._bridge = MeariVideoBridge(
-            ffmpeg_binary, lambda: bootstrap.context(description),
-            stream_quality=stream_quality,
-        )
+        self._bootstrap = bootstrap
+        self._ffmpeg_binary = ffmpeg_binary
+        self._stream_quality = stream_quality
+        self._live_stream_id: int | None = None
+        self._stream_lock = asyncio.Lock()
+        self._bridge = self._new_live_bridge(None)
         self._closed = False
         self._playback = None
+
+    def _new_live_bridge(self, stream_id: int | None) -> MeariVideoBridge:
+        return MeariVideoBridge(
+            self._ffmpeg_binary, lambda: self._bootstrap.context(self._description),
+            stream_quality=self._stream_quality, live_stream_id=stream_id,
+        )
+
+    async def async_set_stream_resolution(self, resolution: str) -> None:
+        """Replace the stream for this channel on the next playback request."""
+        if resolution == INTEGRATION_RESOLUTION:
+            stream_id = None
+        else:
+            stream_id = next((key for key, _ in self._description.resolutions if str(key) == resolution), None)
+            if stream_id is None:
+                raise HomeAssistantError("当前摄像头不支持此分辨率")
+        async with self._stream_lock:
+            if self._closed:
+                raise HomeAssistantError("摄像头已离线")
+            if stream_id == self._live_stream_id:
+                return
+
+            async def switch() -> None:
+                bridge = self._new_live_bridge(stream_id)
+                stream = self.stream
+                if stream is not None:
+                    # Keep the HA Stream object and its preload preference. Only
+                    # bind localhost here; the stream reader starts the new feed.
+                    source = await bridge.async_start()
+                    try:
+                        stream.update_source(source)
+                    except Exception:
+                        await bridge.async_close()
+                        raise
+                old, self._bridge = self._bridge, bridge
+                self._live_stream_id = stream_id
+                try:
+                    await old.async_close()
+                finally:
+                    self.async_write_ha_state()
+
+            await _finish_uninterrupted(switch())
 
     @property
     def use_stream_for_stills(self) -> bool:
@@ -244,15 +303,19 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
         return await stream.async_get_image(width=width, height=height)
 
     async def async_create_stream(self):
-        if self._closed:
-            return None
-        try:
-            # HA limits stream_source to 10s and PyAV source open to 30s.
-            # Establish slow P2P signaling before either of those clocks starts.
-            await self._bridge.async_prepare()
-        except (ValueError, OSError, RuntimeError, TimeoutError):
-            raise HomeAssistantError("摄像机暂时无法建立视频连接，请稍后重试") from None
-        return await super().async_create_stream()
+        while not self._closed:
+            async with self._stream_lock:
+                bridge = self._bridge
+            try:
+                # Establish P2P before HA's source and PyAV open timeouts start.
+                await bridge.async_prepare()
+            except (ValueError, OSError, RuntimeError, TimeoutError):
+                if bridge is self._bridge and not self._closed:
+                    raise HomeAssistantError("摄像机暂时无法建立视频连接，请稍后重试") from None
+            async with self._stream_lock:
+                if not self._closed and bridge is self._bridge:
+                    return await super().async_create_stream()
+        return None
 
     async def stream_source(self) -> str | None:
         if self._closed:
@@ -269,19 +332,26 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
         self._closed = True
 
         async def cleanup() -> None:
-            try:
-                # Interrupt the localhost reader before joining HA's stream thread.
-                await self._bridge.async_close()
-            finally:
-                if self.stream is not None:
-                    settings = getattr(self.stream, "dynamic_stream_settings", None)
-                    if settings is not None:
-                        settings.preload_stream = False
-                    elif hasattr(self.stream, "keepalive"):
-                        self.stream.keepalive = False
-                    await self.stream.stop()
+            async with self._stream_lock:
+                await self._release_stream()
 
         await _finish_uninterrupted(cleanup())
+
+    async def _release_stream(self, *, reset: bool = False) -> None:
+        try:
+            # Interrupt the localhost reader before joining HA's stream thread.
+            await self._bridge.async_close()
+        finally:
+            stream = self.stream
+            if reset:
+                self.stream = None
+            if stream is not None:
+                settings = getattr(stream, "dynamic_stream_settings", None)
+                if settings is not None:
+                    settings.preload_stream = False
+                elif hasattr(stream, "keepalive"):
+                    stream.keepalive = False
+                await stream.stop()
 
     async def async_will_remove_from_hass(self) -> None:
         await self._async_stop()
@@ -303,6 +373,13 @@ class OrviboLiveCamera(CoordinatorEntity, Camera):
             "playback_supported": True,
             "playback_entity_id": getattr(self._playback, "entity_id", None),
             "recording_storage": "hdd" if self._description.is_nvr else "sd_card",
+            **({
+                "stream_resolution": INTEGRATION_RESOLUTION if self._live_stream_id is None else str(self._live_stream_id),
+                "stream_resolution_options": {
+                    INTEGRATION_RESOLUTION: "跟随集成设置",
+                    **{str(key): label for key, label in self._description.resolutions},
+                },
+            } if self._description.resolutions else {}),
             "video_diagnostics": self._bridge.diagnostics,
         }
 
@@ -329,8 +406,6 @@ class OrviboHddCamera(OrviboLiveCamera):
             f"{device.get('device_name') or '录像机'} 通道 {description.channel_id} 硬盘回放"
             if description.is_nvr else f"{device.get('device_name') or '摄像机'} 存储卡回放"
         )
-        self._bootstrap = bootstrap
-        self._ffmpeg_binary = ffmpeg_binary
         self._position = None
         self._selection_lock = asyncio.Lock()
         self._query_task = None
@@ -352,17 +427,7 @@ class OrviboHddCamera(OrviboLiveCamera):
         self.hass.data.setdefault(DATA_KEY, {})[self.entity_id] = self
 
     async def _release_player(self):
-        try:
-            await self._bridge.async_close()
-        finally:
-            if self.stream is not None:
-                settings = getattr(self.stream, "dynamic_stream_settings", None)
-                if settings is not None:
-                    settings.preload_stream = False
-                elif hasattr(self.stream, "keepalive"):
-                    self.stream.keepalive = False
-                await self.stream.stop()
-                self.stream = None
+        await self._release_stream(reset=True)
 
     async def async_select_recording(self, date):
         request = validate_request({"operation": "playback", "date": date})

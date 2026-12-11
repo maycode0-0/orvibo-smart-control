@@ -382,6 +382,22 @@ probe_video_stream:
       description: zh 或 en，默认 zh
       example: "zh"
 
+set_camera_stream_resolution:
+  name: 设置摄像头实时分辨率
+  description: 选择当前实时摄像头上报的分辨率档位。正在播放的画面会重新连接。
+  target:
+    entity:
+      integration: orvibo_smart_control
+      domain: camera
+  fields:
+    resolution:
+      name: 分辨率档位
+      description: 使用实体属性 stream_resolution_options 中的键。使用 integration 恢复集成设置。
+      required: true
+      example: "100"
+      selector:
+        text:
+
 search_hdd_recordings:
   name: 查询硬盘或存储卡录像
   description: 按设备日历查询硬盘或存储卡当月有录像的日期或当天片段；首次 P2P 连接可能需要约一分钟

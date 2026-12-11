@@ -21,6 +21,8 @@ from typing import Any
 
 from aiohttp import web
 
+from .meari_transport.live_quality import EXPLICIT_STREAM_IDS
+
 WORKER = Path(__file__).parent / "meari_transport" / "worker.py"
 MAX_CONTEXT_BYTES = 65536
 MAX_STATUS_BYTES = 4096
@@ -177,14 +179,20 @@ class MeariVideoBridge:
         context_factory: Callable[[], Awaitable[Mapping[str, Any]]], *,
         source_mode: str = "live",
         stream_quality: str = "default",
+        live_stream_id: int | None = None,
         _worker_path: Path | None = None,
     ) -> None:
         if source_mode not in ("live", "playback"):
             raise ValueError("invalid_source_mode")
         if stream_quality not in ("default", "fluent") or (source_mode == "playback" and stream_quality != "default"):
             raise ValueError("invalid_stream_quality")
+        if live_stream_id is not None and (
+            source_mode != "live" or type(live_stream_id) is not int or live_stream_id not in EXPLICIT_STREAM_IDS
+        ):
+            raise ValueError("invalid_stream_resolution")
         self._source_mode = source_mode
         self._stream_quality = stream_quality
+        self._live_stream_id = live_stream_id
         self._requested_stream_id: int | None = None
         self._ffmpeg_binary = ffmpeg_binary
         self._context_factory = context_factory
@@ -249,7 +257,7 @@ class MeariVideoBridge:
             self._source_codec = event["codec"]
         stream_id = event.get("requested_stream_id")
         if (self._source_mode == "live" and type(stream_id) is int
-                and stream_id in (0, 1, 2, 3, 100)):
+                and stream_id in (0, 1, 2, 3, 100, self._live_stream_id)):
             self._requested_stream_id = stream_id
 
     def _video(self, payload: bytes) -> None:
@@ -662,6 +670,8 @@ class MeariVideoBridge:
                 raise _StreamError()
             if self._source_mode == "live":
                 context = {**context, "stream_quality": self._stream_quality}
+                if self._live_stream_id is not None:
+                    context["live_stream_id"] = self._live_stream_id
             try:
                 body = json.dumps(context, separators=(",", ":"), allow_nan=False).encode()
             except (ValueError, TypeError, RecursionError):
